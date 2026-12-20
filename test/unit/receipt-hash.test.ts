@@ -99,10 +99,10 @@ describe("signReceipt", () => {
     // so it is written after hashing. If it fed into the hash, anchoring would
     // invalidate the very hash it publishes.
     const withAnchor = signReceipt(receipt, {
-      tx_hash: "0xabc",
-      block_number: 1,
-      chain_id: 84532,
-      explorer_url: "https://sepolia.basescan.org/tx/0xabc",
+      tx_hash: "a".repeat(64),
+      ledger: 123456,
+      network: "testnet",
+      explorer_url: `https://stellar.expert/explorer/testnet/tx/${"a".repeat(64)}`,
     });
     const withoutAnchor = signReceipt(receipt, null);
     expect(withAnchor.receipt_hash).toBe(withoutAnchor.receipt_hash);
@@ -110,10 +110,10 @@ describe("signReceipt", () => {
 
   it("carries the anchor through onto the signed receipt unmodified", () => {
     const anchor = {
-      tx_hash: "0xabc",
-      block_number: 7,
-      chain_id: 84532,
-      explorer_url: "https://sepolia.basescan.org/tx/0xabc",
+      tx_hash: "b".repeat(64),
+      ledger: 789012,
+      network: "testnet" as const,
+      explorer_url: `https://stellar.expert/explorer/testnet/tx/${"b".repeat(64)}`,
     };
     // blindfold: contract — signReceipt passes the anchor through verbatim;
     // verify.py --rpc reads these exact fields to locate the onchain record.

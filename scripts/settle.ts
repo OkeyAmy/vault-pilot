@@ -1,80 +1,90 @@
 /**
- * Real settlement against an IXS vault.
+ * Manual opt-in settlement against a deployed Soroban TreasuryVault contract.
  *
- *   pnpm settle status              position, balances, whether deposits are open
- *   pnpm settle deposit <amount>    deposit underlying asset into the vault
- *   pnpm settle redeem  <shares>    redeem shares back to the underlying asset
+ *   pnpm settle status
+ *   pnpm settle deposit <amount_usdc>
+ *   pnpm settle rebalance <target_vault_id> <amount_usdc> <memo_hash_hex> [strategy_tag]
  *
- * These move real funds on BNB Chain mainnet — IXS publishes no testnet
- * vault. Nothing here runs automatically: the scheduler never settles.
+ * Nothing here runs automatically: the autonomous scheduler never moves funds.
  */
 import "../src/net-tuning.js";
-import { formatEther } from "viem";
 import { loadPolicy } from "../src/config/load-policy.js";
 import {
   readPosition,
   depositToVault,
-  redeemFromVault,
+  rebalanceVault,
   settlementEnabled,
-} from "../src/vaults/ixs-settlement.js";
+} from "../src/vaults/stellar-settlement.js";
 
-function vaultAddress(): string {
-  const vault = loadPolicy().vaults.find((v) => v.source === "ixs" && v.address);
-  if (!vault?.address) {
-    throw new Error('No vault with source "ixs" and an address in the policy.');
+function vaultContractId(): string {
+  if (process.env.STELLAR_VAULT_CONTRACT_ID) {
+    return process.env.STELLAR_VAULT_CONTRACT_ID;
   }
-  return vault.address;
+  const vault = loadPolicy().vaults.find((v) => v.source === "soroban" && v.contractId);
+  if (!vault?.contractId) {
+    throw new Error(
+      'Set STELLAR_VAULT_CONTRACT_ID or configure a vault with source "soroban" in policy.yaml.',
+    );
+  }
+  return vault.contractId;
 }
 
 async function status() {
-  const address = vaultAddress();
-  const position = await readPosition(address);
-  console.log(`vault:            ${address} (BNB Chain)`);
-  console.log(`underlying asset: ${position.assetAddress}`);
-  console.log(`deposits open:    ${position.depositsOpen}`);
-  console.log(`wallet asset bal: ${position.walletAssetBalance}`);
-  console.log(`vault shares:     ${position.shares}`);
-  console.log(`  worth:          ${position.sharesAsAssets} of the underlying`);
-  console.log(`native (gas):     ${formatEther(position.nativeBalanceWei)} BNB`);
-
-  if (position.nativeBalanceWei === 0n) {
-    console.log(`\nNo BNB for gas — a deposit would fail.`);
-  }
-  if (position.walletAssetBalance === 0) {
-    console.log(`No underlying asset held — fund the wallet before depositing.`);
-  }
+  const contractId = vaultContractId();
+  const position = await readPosition(contractId);
+  console.log(`contract:         ${position.contractId} (Stellar ${position.network})`);
+  console.log(`operator:         ${position.operatorPublicKey}`);
+  console.log(`xlm balance:      ${position.xlmBalance} XLM`);
+  console.log(`paused:           ${position.paused}`);
+  console.log(`total deposits:   ${position.totalDeposits}`);
+  console.log(`daily spent:      ${position.dailySpent} / ${position.dailyLimit}`);
+  console.log(`max single tx:    ${position.maxSingleTx}`);
+  console.log(`receipt count:    ${position.receiptCount}`);
 }
 
-const [command, rawAmount] = process.argv.slice(2);
+const [command, arg1, arg2, arg3, arg4] = process.argv.slice(2);
 
 if (!settlementEnabled()) {
   console.error(
-    "SETTLEMENT_PRIVATE_KEY is not set. Settlement is opt-in because it moves real funds.",
+    "STELLAR_SETTLEMENT_SECRET is not set. Settlement is opt-in because it submits Soroban transactions.",
   );
   process.exit(1);
 }
 
 if (command === "status") {
   await status();
-} else if (command === "deposit" || command === "redeem") {
-  const amount = Number(rawAmount);
+} else if (command === "deposit") {
+  const amount = Number(arg1);
   if (!Number.isFinite(amount) || amount <= 0) {
-    console.error(`Usage: pnpm settle ${command} <positive amount>`);
+    console.error("Usage: pnpm settle deposit <positive amount>");
     process.exit(1);
   }
-  const address = vaultAddress();
-  const result =
-    command === "deposit"
-      ? await depositToVault(address, amount)
-      : await redeemFromVault(address, amount);
-
-  console.log(`${result.action} of ${result.amount} confirmed in block ${result.blockNumber}`);
-  for (const hash of result.txHashes) {
-    console.log(`  https://bscscan.com/tx/${hash}`);
+  const result = await depositToVault(vaultContractId(), amount);
+  console.log(`deposit of ${result.amount} confirmed in ledger ${result.ledger}`);
+  console.log(`  ${result.explorerUrl}\n`);
+  await status();
+} else if (command === "rebalance") {
+  const targetVault = arg1;
+  const amount = Number(arg2);
+  const memoHash = arg3;
+  const strategyTag = arg4 ?? "rebalance";
+  if (!targetVault || !Number.isFinite(amount) || amount <= 0 || !memoHash) {
+    console.error(
+      "Usage: pnpm settle rebalance <target_vault_address> <positive amount> <64-hex-memo-hash> [strategy_tag]",
+    );
+    process.exit(1);
   }
-  console.log();
+  const result = await rebalanceVault({
+    contractId: vaultContractId(),
+    targetVault,
+    assetAmount: amount,
+    memoHash,
+    strategyTag,
+  });
+  console.log(`rebalance of ${result.amount} confirmed in ledger ${result.ledger}`);
+  console.log(`  ${result.explorerUrl}\n`);
   await status();
 } else {
-  console.error("Usage: pnpm settle <status|deposit|redeem> [amount]");
+  console.error("Usage: pnpm settle <status|deposit|rebalance> [args...]");
   process.exit(1);
 }

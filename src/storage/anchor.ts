@@ -1,136 +1,108 @@
 import {
-  createWalletClient,
-  createPublicClient,
-  http,
-  defineChain,
-  nonceManager,
-  type Hex,
-} from "viem";
-import { privateKeyToAccount } from "viem/accounts";
-import { baseSepolia, bscTestnet, sepolia, arbitrumSepolia } from "viem/chains";
+  Asset,
+  BASE_FEE,
+  Horizon,
+  Keypair,
+  Memo,
+  Operation,
+  TransactionBuilder,
+} from "@stellar/stellar-sdk";
+import {
+  networkPassphrase,
+  stellarNetwork,
+} from "../vaults/stellar-source.js";
+import { horizonUrl, stellarExpertTxUrl } from "../vaults/stellar-settlement.js";
+import type { StellarNetwork } from "../vaults/types.js";
 
 export interface AnchorResult {
   txHash: string;
-  blockNumber: number;
-  chainId: number;
+  ledger: number;
+  network: StellarNetwork;
+  explorerUrl: string;
 }
 
 export class AnchorError extends Error {}
 
-/**
- * Anchor targets, keyed by chain id. These are the testnets the Finance
- * District faucet funds, so the anchoring wallet can always be topped up.
- * The chain is selected by ANCHOR_CHAIN_ID and must agree with whatever
- * ANCHOR_RPC_URL points at — signing for the wrong chain id would produce
- * a transaction the target chain rejects.
- */
-const SUPPORTED_CHAINS = {
-  [baseSepolia.id]: { chain: baseSepolia, explorer: "https://sepolia.basescan.org/tx/" },
-  [bscTestnet.id]: { chain: bscTestnet, explorer: "https://testnet.bscscan.com/tx/" },
-  [sepolia.id]: { chain: sepolia, explorer: "https://sepolia.etherscan.io/tx/" },
-  [arbitrumSepolia.id]: {
-    chain: arbitrumSepolia,
-    explorer: "https://sepolia.arbiscan.io/tx/",
-  },
-} as const;
-
-const DEFAULT_CHAIN_ID = baseSepolia.id;
-
-function selectedChain() {
-  const raw = process.env.ANCHOR_CHAIN_ID;
-  const chainId = raw ? Number(raw) : DEFAULT_CHAIN_ID;
-  const entry = SUPPORTED_CHAINS[chainId as keyof typeof SUPPORTED_CHAINS];
-  if (!entry) {
-    throw new AnchorError(
-      `ANCHOR_CHAIN_ID ${chainId} is not supported. Supported: ` +
-        `${Object.keys(SUPPORTED_CHAINS).join(", ")}.`,
-    );
-  }
-  return entry;
-}
-
-export function explorerUrl(txHash: string): string {
-  return `${selectedChain().explorer}${txHash}`;
-}
-
 export function anchoringEnabled(): boolean {
-  return Boolean(process.env.ANCHOR_PRIVATE_KEY);
+  return Boolean(process.env.STELLAR_ANCHOR_SECRET);
 }
 
-function account() {
-  const raw = process.env.ANCHOR_PRIVATE_KEY;
-  if (!raw) {
-    throw new AnchorError("ANCHOR_PRIVATE_KEY is not set.");
-  }
-  const key = (raw.startsWith("0x") ? raw : `0x${raw}`) as Hex;
-  if (!/^0x[0-9a-fA-F]{64}$/.test(key)) {
-    throw new AnchorError("ANCHOR_PRIVATE_KEY must be a 32-byte hex private key.");
-  }
-  // An epoch anchors one transaction per arm in quick succession, all from
-  // this single address. Left to itself viem asks the RPC for the pending
-  // nonce before each send, and a load-balanced public endpoint will happily
-  // serve a stale count to the second caller — two transactions then claim
-  // the same nonce, one is mined and the other is orphaned in the mempool
-  // forever, surfacing as "Transaction receipt ... could not be found".
-  // The nonce manager keeps the sequence in this process instead, so the
-  // RPC is consulted once and every later send increments locally.
-  return privateKeyToAccount(key, { nonceManager });
+export function anchorNetwork(): StellarNetwork {
+  return stellarNetwork();
 }
 
-function rpcUrl(): string {
-  return process.env.ANCHOR_RPC_URL ?? selectedChain().chain.rpcUrls.default.http[0];
+export function explorerUrl(txHash: string, network: StellarNetwork = stellarNetwork()): string {
+  return stellarExpertTxUrl(txHash, network);
+}
+
+function anchorKeypair(): Keypair {
+  const secret = process.env.STELLAR_ANCHOR_SECRET;
+  if (!secret) {
+    throw new AnchorError("STELLAR_ANCHOR_SECRET is not set.");
+  }
+  try {
+    return Keypair.fromSecret(secret.trim());
+  } catch {
+    throw new AnchorError("STELLAR_ANCHOR_SECRET must be a valid Stellar S... secret key.");
+  }
 }
 
 export function anchorAddress(): string {
-  return account().address;
+  return anchorKeypair().publicKey();
 }
 
 /**
- * Writes a receipt hash onchain as transaction calldata, timestamping the
- * decision. A self-send of zero value keeps this cheap and contract-free —
- * the payload is the point, not the transfer. The resulting tx is what
- * `verify.py --rpc` re-reads to prove the local receipt existed at the
- * block's timestamp and has not been rewritten since.
+ * Publishes a 32-byte receipt SHA-256 hash on Stellar as a native `MEMO_HASH`
+ * on a 1-stroop (0.0000001 XLM) self-payment transaction.
+ *
+ * Stellar transactions settle in ~5 seconds for ~0.00001 XLM and carry a
+ * first-class 32-byte `MEMO_HASH` field that anyone can independently verify
+ * via Horizon (`GET /transactions/{hash}`) using `scripts/verify.py --rpc`.
  */
 export async function anchorReceiptHash(receiptHash: string): Promise<AnchorResult> {
-  const acct = account();
-  const { chain } = selectedChain();
-  const transport = http(rpcUrl());
-
-  const walletClient = createWalletClient({ account: acct, chain, transport });
-  const publicClient = createPublicClient({ chain, transport });
-
-  const payload = `0x${receiptHash}` as Hex;
-  if (!/^0x[0-9a-f]{64}$/.test(payload)) {
+  if (!/^[0-9a-f]{64}$/i.test(receiptHash)) {
     throw new AnchorError(`receiptHash is not a 32-byte hex digest: ${receiptHash}`);
   }
 
-  const txHash = await walletClient.sendTransaction({
-    to: acct.address,
-    value: 0n,
-    data: payload,
-  });
+  const kp = anchorKeypair();
+  const network = stellarNetwork();
+  const server = new Horizon.Server(horizonUrl(network));
+  const account = await server.loadAccount(kp.publicKey());
 
-  const receipt = await publicClient.waitForTransactionReceipt({
-    hash: txHash,
-    timeout: 120_000,
-  });
+  const tx = new TransactionBuilder(account, {
+    fee: BASE_FEE,
+    networkPassphrase: networkPassphrase(network),
+  })
+    .addOperation(
+      Operation.payment({
+        destination: kp.publicKey(),
+        asset: Asset.native(),
+        amount: "0.0000001", // 1 stroop self-payment
+      }),
+    )
+    .addMemo(Memo.hash(receiptHash))
+    .setTimeout(60)
+    .build();
 
-  if (receipt.status !== "success") {
-    throw new AnchorError(`Anchor transaction ${txHash} reverted.`);
-  }
+  tx.sign(kp);
+
+  const submitted = await server.submitTransaction(tx);
+  const txHash = submitted.hash;
+  const ledger = submitted.ledger;
 
   return {
     txHash,
-    blockNumber: Number(receipt.blockNumber),
-    chainId: chain.id,
+    ledger,
+    network,
+    explorerUrl: explorerUrl(txHash, network),
   };
 }
 
-export async function anchorBalanceWei(): Promise<bigint> {
-  const publicClient = createPublicClient({
-    chain: selectedChain().chain,
-    transport: http(rpcUrl()),
-  });
-  return publicClient.getBalance({ address: account().address });
+/** Native XLM balance of the anchoring account (in XLM, 7-decimal float). */
+export async function anchorBalanceXlm(): Promise<number> {
+  const kp = anchorKeypair();
+  const server = new Horizon.Server(horizonUrl());
+  const account = await server.loadAccount(kp.publicKey());
+  const native = account.balances.find((b) => b.asset_type === "native");
+  return native ? Number(native.balance) : 0;
 }

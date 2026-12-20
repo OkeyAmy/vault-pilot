@@ -12,22 +12,28 @@ const PolicySchema = z.object({
   gross_cap: z.number().gt(0),
   vaults: z
     .array(
-      z.object({
-        vaultId: z.string().min(1),
-        label: z.string().min(1),
-        assetClass: z.enum([
-          "tokenized-treasury",
-          "private-credit",
-          "savings",
-          "structured-credit",
-        ]),
-        source: z.enum(["ixs", "index"]).default("index"),
-        address: z.string().regex(/^0x[0-9a-fA-F]{40}$/).optional(),
-        poolId: z.string().min(1).optional(),
-      })
-        .refine((v) => (v.source === "ixs" ? Boolean(v.address) : Boolean(v.poolId)), {
+      z
+        .object({
+          vaultId: z.string().min(1),
+          label: z.string().min(1),
+          assetClass: z.enum([
+            "tokenized-treasury",
+            "private-credit",
+            "savings",
+            "structured-credit",
+          ]),
+          source: z.enum(["soroban", "index"]).default("index"),
+          assetCode: z.string().min(1).max(12).optional(),
+          assetIssuer: z.string().min(1).optional(),
+          contractId: z
+            .string()
+            .regex(/^C[A-Z2-7]{55}$/, "contractId must be a valid Soroban C... contract address")
+            .optional(),
+          poolId: z.string().min(1).optional(),
+        })
+        .refine((v) => (v.source === "soroban" ? Boolean(v.contractId) : Boolean(v.poolId)), {
           message:
-            'vaults with source "ixs" need an `address`; vaults with source "index" need a `poolId`',
+            'vaults with source "soroban" need a `contractId`; vaults with source "index" need a `poolId`',
         }),
     )
     .min(2),

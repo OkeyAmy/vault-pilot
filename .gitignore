@@ -32,6 +32,7 @@ dist/
 build/
 out/
 ui/dist/
+stellar/target/
 *.tsbuildinfo
 tsconfig.tsbuildinfo
 ui/tsconfig.tsbuildinfo
@@ -114,3 +115,7 @@ ui/.env.*.local
 .vercel/
 .firebase/
 .surge/
+.impeccable/
+node_modules
+stellar/target
+.env.local

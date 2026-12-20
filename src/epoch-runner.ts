@@ -19,7 +19,7 @@ import {
   type Receipt,
   type ReceiptAnchor,
 } from "./storage/receipts.js";
-import { anchorReceiptHash, anchoringEnabled, explorerUrl } from "./storage/anchor.js";
+import { anchorReceiptHash, anchoringEnabled } from "./storage/anchor.js";
 
 /** Allocation carried into this epoch: the last recorded post_allocation. */
 function currentAllocation(modelId: string, policy: Policy): Allocation {
@@ -111,14 +111,14 @@ export async function runEpochForModel(params: {
 
   let anchor: ReceiptAnchor | null = null;
   if (anchoringEnabled()) {
-    onProgress("Publishing receipt hash onchain", "info", model.id);
+    onProgress("Publishing receipt hash on Stellar (MEMO_HASH)", "info", model.id);
     const result = await anchorReceiptHash(receiptHash);
-    onProgress(`Anchored in block ${result.blockNumber}`, "ok", model.id);
+    onProgress(`Anchored in ledger ${result.ledger} (${result.network})`, "ok", model.id);
     anchor = {
       tx_hash: result.txHash,
-      block_number: result.blockNumber,
-      chain_id: result.chainId,
-      explorer_url: explorerUrl(result.txHash),
+      ledger: result.ledger,
+      network: result.network,
+      explorer_url: result.explorerUrl,
     };
   }
 
@@ -168,9 +168,9 @@ export async function runTournamentEpoch(
   );
 
   if (anchoringEnabled()) {
-    onProgress("Anchoring enabled — each receipt hash will be published onchain");
+    onProgress("Stellar anchoring enabled — each receipt hash will be published via MEMO_HASH");
   } else {
-    onProgress("Anchoring disabled (no ANCHOR_PRIVATE_KEY) — receipts will not be anchored", "warn");
+    onProgress("Anchoring disabled (no STELLAR_ANCHOR_SECRET) — receipts will not be anchored", "warn");
   }
 
   const outcomes: EpochOutcome[] = [];

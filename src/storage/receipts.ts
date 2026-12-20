@@ -1,13 +1,13 @@
 import { createHash } from "node:crypto";
 import { mkdirSync, writeFileSync, readFileSync, existsSync, readdirSync } from "node:fs";
 import { join } from "node:path";
-import type { Allocation } from "../vaults/types.js";
+import type { Allocation, StellarNetwork } from "../vaults/types.js";
 
 /**
  * `accounting` — allocation of record was updated from live yield data, with
  * no onchain transfer (no wallet configured).
- * `onchain`    — allocation was moved by real transactions; tx_hashes is
- * non-empty and independently checkable on a block explorer.
+ * `onchain`    — allocation was moved by real Stellar/Soroban transactions;
+ * tx_hashes is non-empty and independently checkable on Stellar Expert.
  */
 export type SettlementMode = "accounting" | "onchain";
 
@@ -39,14 +39,14 @@ export interface Receipt {
 
 export interface ReceiptAnchor {
   tx_hash: string;
-  block_number: number;
-  chain_id: number;
+  ledger: number;
+  network: StellarNetwork;
   explorer_url: string;
 }
 
 /**
  * `receipt_hash` covers the Receipt body only. `anchor` is written after
- * hashing (it records where that hash was published onchain), so both keys
+ * hashing (it records where that hash was published on Stellar), so both keys
  * are excluded when recomputing the hash — in this file and in verify.py.
  */
 export type SignedReceipt = Receipt & {

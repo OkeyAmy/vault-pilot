@@ -1,10 +1,11 @@
 {
   "name": "vault-pilot",
+  "license": "MIT",
   "version": "0.1.0",
   "private": true,
   "type": "module",
   "packageManager": "pnpm@11.18.0",
-  "description": "Headless RWA treasury autopilot for IXS vaults, driven by SERV Reasoning, with a model-configuration tournament and verifiable receipts.",
+  "description": "An autonomous RWA treasury agent for Stellar — it decides where capital sits, and proves it decided before it knew the outcome.",
   "scripts": {
     "start": "node scripts/start.mjs",
     "dev": "node scripts/dev.mjs",
@@ -19,17 +20,20 @@
     "benchmark": "python3 scripts/benchmark.py",
     "build": "tsc -b",
     "build:ui": "pnpm --filter vault-pilot-ui build",
+    "build:stellar": "cd stellar && stellar contract build",
     "build:all": "pnpm build && pnpm build:ui",
+    "typecheck": "tsc --noEmit",
     "test": "vitest run",
     "test:watch": "vitest",
+    "test:stellar": "cargo test --manifest-path stellar/Cargo.toml",
     "lint": "eslint src",
     "settle": "tsx --env-file=.env scripts/settle.ts"
   },
   "dependencies": {
     "@openserv-labs/sdk": "^2.4.1",
+    "@stellar/stellar-sdk": "^13.3.0",
     "dotenv": "^16.4.5",
     "js-yaml": "^4.1.0",
-    "viem": "^2.56.8",
     "zod": "^3.23.8"
   },
   "devDependencies": {

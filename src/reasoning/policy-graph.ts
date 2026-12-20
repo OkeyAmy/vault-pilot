@@ -40,8 +40,19 @@ export const DECISION_TOOL_JSON_SCHEMA = {
       additionalProperties: { type: "number", minimum: 0, maximum: 1 },
     },
     rationale: { type: "string", maxLength: 2000 },
-    confidence: { type: "number", minimum: 0, maximum: 1 },
-    risk_score: { type: "number", minimum: 0, maximum: 1 },
+    confidence: {
+      type: "number",
+      minimum: 0,
+      maximum: 1,
+      description: "Required. How sure you are in this decision, 0 (guessing) to 1 (certain).",
+    },
+    risk_score: {
+      type: "number",
+      minimum: 0,
+      maximum: 1,
+      description:
+        "Required. Risk of the target_allocation you chose, 0 (all tokenized treasuries) to 1 (max concentration in the riskiest available credit).",
+    },
   },
   required: [
     "schema_version",
@@ -59,7 +70,7 @@ export function buildSystemPrompt(policy: Policy): string {
     .map((v) => `- ${v.vaultId} (${v.label}, ${v.assetClass})`)
     .join("\n");
   return [
-    "You are the reasoning core of VAULT-PILOT, an autonomous treasury allocator for tokenized real-world-asset vaults.",
+    "You are the reasoning core of VAULT-PILOT, an autonomous Stellar RWA treasury allocator for tokenized real-world-asset vaults.",
     "You must call submit_decision exactly once with a target_allocation across only these vaults:",
     vaultLines,
     "",
@@ -76,6 +87,9 @@ export function buildSystemPrompt(policy: Policy): string {
     "State the trade-off you actually made in the rationale, including what you chose not to do.",
     "Only include vaults you are actively allocating to in target_allocation; omitted vaults are treated as 0.",
     "Set should_rebalance=false and keep target_allocation equal to the current allocation if no move clears the spread threshold.",
+    "",
+    "submit_decision has six required fields. confidence and risk_score are numbers between 0 and 1 " +
+      "and are as required as target_allocation — a call missing either is rejected and the epoch is lost.",
   ].join("\n");
 }
 
@@ -87,7 +101,7 @@ export function buildUserPrompt(input: {
     apyBps: number;
     apyKnown?: boolean;
     tvlUsd: number;
-    sharePrice?: number;
+    totalDeposits?: number;
   }[];
   vaults: VaultDef[];
 }): string {
@@ -101,13 +115,14 @@ export function buildUserPrompt(input: {
         y.vaultId,
         {
           asset_class: def?.assetClass ?? "unknown",
+          ...(def?.assetCode ? { asset_code: def.assetCode } : {}),
           // An unproven vault reports no yield rather than a misleading zero;
           // deciding what to do with that uncertainty is part of the task.
           apy_bps: known ? y.apyBps : null,
           apy_status: known ? "observed" : "insufficient_history",
           tvl_usd: Math.round(y.tvlUsd),
-          ...(y.sharePrice === undefined ? {} : { share_price: y.sharePrice }),
-          read_from: def?.source === "ixs" ? "onchain_erc4626" : "public_index",
+          ...(y.totalDeposits === undefined ? {} : { total_deposits: y.totalDeposits }),
+          read_from: def?.source === "soroban" ? "onchain_soroban" : "public_index",
         },
       ];
     }),

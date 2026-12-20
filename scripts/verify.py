@@ -9,21 +9,24 @@ Checks, per receipt:
   3. every recorded allocation satisfies the policy caps
   4. yield_delta_bps matches the allocations and yields actually recorded
   5. onchain receipts carry transaction hashes; accounting receipts do not
-  6. with --rpc: the receipt_hash really was published in the named Base
-     Sepolia transaction, proving the decision predates its outcome
+  6. with --rpc: the receipt_hash really was published as a native 32-byte
+     MEMO_HASH in the named Stellar transaction on Horizon, proving the
+     decision predates its outcome
 
 Usage:
   python3 scripts/verify.py --all
   python3 scripts/verify.py --all --rpc
   python3 scripts/verify.py --model base-a --epoch 3
-  python3 scripts/verify.py --all --rpc https://sepolia.base.org
+  python3 scripts/verify.py --all --rpc https://horizon-testnet.stellar.org
 """
 
 import argparse
+import base64
 import hashlib
 import json
 import os
 import sys
+import urllib.request
 
 RECEIPTS_ROOT = os.environ.get("RECEIPTS_ROOT", "receipts")
 POLICY_PATH = os.path.join("src", "config", "policy.yaml")
@@ -60,7 +63,7 @@ def compute_hash(receipt_body):
 def read_policy_caps(path=POLICY_PATH):
     """Minimal YAML scalar reader for the two caps we enforce.
 
-    Avoids a PyYAML dependency so judges can run this with a bare interpreter.
+    Avoids a PyYAML dependency so auditors can run this with a bare interpreter.
     """
     caps = {"max_allocation_per_vault": None, "gross_cap": None}
     try:
@@ -152,52 +155,56 @@ def check_receipt(receipt, previous, caps):
     return failures
 
 
-def rpc_call(rpc_url, method, params):
-    """Minimal JSON-RPC over urllib so this script stays dependency-free."""
-    import urllib.request
-
-    payload = json.dumps({"jsonrpc": "2.0", "id": 1, "method": method, "params": params})
+def fetch_horizon_tx(horizon_url, tx_hash):
+    """Fetch a Stellar transaction from Horizon over stdlib urllib."""
+    url = horizon_url.rstrip("/") + "/transactions/" + tx_hash
     request = urllib.request.Request(
-        rpc_url,
-        data=payload.encode("utf-8"),
+        url,
         headers={
-            "Content-Type": "application/json",
-            # Public RPC endpoints reject urllib's default User-Agent.
+            "Accept": "application/json",
             "User-Agent": "vault-pilot-verify/1.0",
         },
     )
     with urllib.request.urlopen(request, timeout=30) as response:
-        body = json.load(response)
-    if "error" in body:
-        raise RuntimeError(body["error"].get("message", "rpc error"))
-    return body.get("result")
+        return json.load(response)
 
 
-def check_anchor(receipt, rpc_url):
-    """Confirm the receipt_hash was actually published onchain in the named tx."""
+def check_anchor(receipt, horizon_url):
+    """Confirm the receipt_hash was published as a native MEMO_HASH on Stellar."""
     anchor = receipt.get("anchor")
     if not anchor:
-        return ["no onchain anchor recorded for this receipt"]
+        return ["no onchain Stellar anchor recorded for this receipt"]
 
     tx_hash = anchor.get("tx_hash")
     try:
-        tx = rpc_call(rpc_url, "eth_getTransactionByHash", [tx_hash])
-    except Exception as exc:  # network/RPC problems are reported, not fatal
-        return ["could not read anchor tx %s: %s" % (tx_hash, exc)]
+        tx = fetch_horizon_tx(horizon_url, tx_hash)
+    except Exception as exc:
+        return ["could not read Stellar anchor tx %s: %s" % (tx_hash, exc)]
 
-    if tx is None:
-        return ["anchor tx %s not found on chain" % tx_hash]
+    if not tx.get("successful"):
+        return ["Stellar anchor tx %s did not succeed" % tx_hash]
 
-    onchain_payload = (tx.get("input") or "").lower()
-    expected = ("0x" + str(receipt.get("receipt_hash", ""))).lower()
-    if onchain_payload != expected:
+    if tx.get("memo_type") != "hash":
         return [
-            "onchain payload does not match receipt_hash (chain=%s, local=%s)"
-            % (onchain_payload[:18], expected[:18])
+            "Stellar anchor tx %s memo_type is %r, expected 'hash'"
+            % (tx_hash, tx.get("memo_type"))
         ]
 
-    if tx.get("blockNumber") is None:
-        return ["anchor tx %s is still pending" % tx_hash]
+    memo_b64 = tx.get("memo") or ""
+    try:
+        onchain_hex = base64.b64decode(memo_b64).hex().lower()
+    except Exception as exc:
+        return ["could not decode Stellar MEMO_HASH for tx %s: %s" % (tx_hash, exc)]
+
+    expected = str(receipt.get("receipt_hash", "")).lower()
+    if onchain_hex != expected:
+        return [
+            "Stellar MEMO_HASH does not match receipt_hash (chain=%s, local=%s)"
+            % (onchain_hex[:16], expected[:16])
+        ]
+
+    if tx.get("ledger") is None:
+        return ["Stellar anchor tx %s has no ledger sequence" % tx_hash]
 
     return []
 
@@ -231,8 +238,8 @@ def main():
     parser.add_argument(
         "--rpc",
         nargs="?",
-        const="https://sepolia.base.org",
-        help="also verify each receipt's onchain anchor (default RPC: Base Sepolia)",
+        const="https://horizon-testnet.stellar.org",
+        help="also verify each receipt's Stellar MEMO_HASH anchor via Horizon (default: Testnet)",
     )
     args = parser.parse_args()
 

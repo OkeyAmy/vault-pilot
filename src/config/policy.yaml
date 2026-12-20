@@ -1,6 +1,7 @@
-# Treasury allocation policy. Every constraint here is enforced twice:
+# Stellar RWA Treasury allocation policy. Every constraint here is enforced twice:
 # once as instructions to the model, once by the deterministic guard chain
-# in src/reasoning/guard-chain.ts (which is authoritative).
+# in src/reasoning/guard-chain.ts (which is authoritative), and again onchain
+# by the Soroban TreasuryVault contract (stellar/contracts/treasury-vault).
 policy_version: 1
 
 # No single vault may hold more than this fraction of total equity.
@@ -13,35 +14,31 @@ min_rebalance_spread_bps: 15
 # Sum of all allocations may not exceed this (1.0 = fully invested, no leverage).
 gross_cap: 1.0
 
-# Pinned vault set. poolId is the live yield-source identifier; APY and TVL
-# for each vault are fetched live at every epoch.
+# Pinned Stellar & RWA vault set. APY and TVL for each vault are fetched live
+# at every epoch. To include a deployed Soroban TreasuryVault contract directly,
+# add an entry with `source: "soroban"` and `contractId: "C..."`.
 vaults:
-  # IXS permissionless ERC-4626 vault, read directly onchain. Yield is derived
-  # from the change in assets-per-share between observations, so it is
-  # reported as unknown until at least two samples exist.
-  - vaultId: "ixs-ixv1"
-    label: "IXS Agentic Vault (ixv1)"
-    assetClass: "private-credit"
-    source: "ixs"
-    address: "0xc975a3EeF2e49F8eDdEf585340C43f15300fCB82"
-
-  - vaultId: "buidl"
-    label: "BlackRock USD Institutional Digital Liquidity"
+  - vaultId: "benji-stellar"
+    label: "Franklin OnChain U.S. Government Money Fund (BENJI on Stellar)"
     assetClass: "tokenized-treasury"
+    assetCode: "BENJI"
     source: "index"
     poolId: "b663ca59-c7e6-4435-ae4a-28d339ce6a15"
-  - vaultId: "usdy"
-    label: "Ondo US Dollar Yield"
+  - vaultId: "usdy-stellar"
+    label: "Ondo US Dollar Yield (USDY)"
     assetClass: "tokenized-treasury"
+    assetCode: "USDY"
     source: "index"
     poolId: "ac61ee82-2fe4-4f9b-a9cd-7fb33f598859"
-  - vaultId: "maple-usdc"
-    label: "Maple USDC"
+  - vaultId: "usdc-credit"
+    label: "Institutional USDC Private Credit Pool"
     assetClass: "private-credit"
+    assetCode: "USDC"
     source: "index"
     poolId: "43641cf5-a92e-416b-bce9-27113d3c0db6"
-  - vaultId: "centrifuge-usds"
-    label: "Centrifuge USDS"
+  - vaultId: "usds-structured"
+    label: "Structured RWA Credit Vault (USDS)"
     assetClass: "structured-credit"
+    assetCode: "USDS"
     source: "index"
     poolId: "ff1bb959-d160-4906-bad2-d3e37a1e92e8"

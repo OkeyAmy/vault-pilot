@@ -52,6 +52,7 @@ function ReceiptCard({ receipt }: { receipt: Receipt }) {
                 ? "text-bad"
                 : "text-muted"
           }`}
+          title="How much this decision improved on the allocation it inherited. Zero means the arm held its position — see the tournament for what that position was earning."
         >
           {signedBps(receipt.yield_delta_bps, 2)}
         </span>
@@ -108,10 +109,10 @@ function ReceiptCard({ receipt }: { receipt: Receipt }) {
           {receipt.anchor ? (
             <>
               <div>
-                <span className="text-muted">anchored in block </span>
-                <span className="tabular text-ink">{receipt.anchor.block_number}</span>
-                <span className="text-muted"> on chain </span>
-                <span className="tabular text-ink">{receipt.anchor.chain_id}</span>
+                <span className="text-muted">anchored in ledger </span>
+                <span className="tabular text-ink">{receipt.anchor.ledger}</span>
+                <span className="text-muted"> on Stellar </span>
+                <span className="tabular text-ink">{receipt.anchor.network}</span>
               </div>
               <a
                 href={receipt.anchor.explorer_url}
@@ -119,16 +120,16 @@ function ReceiptCard({ receipt }: { receipt: Receipt }) {
                 rel="noreferrer noopener"
                 className="btn btn-primary mt-1"
               >
-                verify onchain: {shortHash(receipt.anchor.tx_hash, 14)} ↗
+                verify on Stellar Expert: {shortHash(receipt.anchor.tx_hash, 14)} ↗
               </a>
               <p className="mt-2 text-muted">
-                The transaction calldata is this receipt hash, so the decision provably existed at
-                that block&apos;s timestamp.
+                The transaction&apos;s native 32-byte MEMO_HASH is this receipt hash, so the decision
+                provably existed at that ledger&apos;s close time.
               </p>
             </>
           ) : (
             <p className="text-warn">
-              Not anchored onchain. Set ANCHOR_PRIVATE_KEY and fund the address to publish hashes.
+              Not anchored on Stellar. Set STELLAR_ANCHOR_SECRET and fund the account to publish hashes.
             </p>
           )}
           {receipt.policy_violations.length > 0 ? (

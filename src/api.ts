@@ -7,7 +7,7 @@ import { loadModelConfigs } from "./reasoning/model-configs.js";
 import { listReceipts } from "./storage/receipts.js";
 import { buildLeaderboard } from "./storage/leaderboard.js";
 import { fetchCurrentYields } from "./vaults/yield-source.js";
-import { anchoringEnabled, anchorAddress, anchorBalanceWei } from "./storage/anchor.js";
+import { anchoringEnabled, anchorAddress, anchorBalanceXlm, anchorNetwork } from "./storage/anchor.js";
 import { runTournamentEpoch } from "./epoch-runner.js";
 import { runState } from "./run-state.js";
 import { servToolsSupported, resolvedBaseUrl } from "./reasoning/serv-client.js";
@@ -218,7 +218,7 @@ export function startReadApi(options: { withScheduler?: boolean } = {}) {
             if (anchoringEnabled()) {
               try {
                 anchorAddr = anchorAddress();
-                anchorFunded = (await anchorBalanceWei()) > 0n;
+                anchorFunded = (await anchorBalanceXlm()) > 0;
               } catch (err) {
                 anchorError = (err as Error).message;
               }
@@ -232,14 +232,14 @@ export function startReadApi(options: { withScheduler?: boolean } = {}) {
             const warnings: string[] = [];
             if (!anchoringEnabled()) {
               warnings.push(
-                "Anchoring is off (no ANCHOR_PRIVATE_KEY). Receipts will be written but not published onchain.",
+                "Anchoring is off (no STELLAR_ANCHOR_SECRET). Receipts will be written but not published on Stellar.",
               );
             } else if (anchorFunded === false) {
               warnings.push(
-                `Anchoring wallet ${anchorAddr} has no gas. Fund it or epochs will fail at the anchoring step.`,
+                `Stellar anchoring account ${anchorAddr} has no XLM. Fund it via Friendbot (testnet) or XLM transfer.`,
               );
             } else if (anchorError) {
-              warnings.push(`Could not read anchoring wallet balance: ${anchorError}`);
+              warnings.push(`Could not read Stellar anchoring account balance: ${anchorError}`);
             }
 
             return json(req, res, 200, {
@@ -256,7 +256,7 @@ export function startReadApi(options: { withScheduler?: boolean } = {}) {
                 enabled: anchoringEnabled(),
                 address: anchorAddr,
                 funded: anchorFunded,
-                chainId: Number(process.env.ANCHOR_CHAIN_ID ?? 84532),
+                network: anchorNetwork(),
               },
             });
           }

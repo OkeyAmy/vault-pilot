@@ -77,7 +77,7 @@ function HeroEmblem() {
         fontSize="13"
         fontFamily="ui-monospace, Menlo, monospace"
       >
-        0x9f3c…a41e
+        memo:9f3c…a41e
       </text>
       <line x1="84" y1="288" x2="236" y2="288" stroke="#141414" strokeWidth="1" />
       {/* Anchor seal */}
@@ -398,8 +398,9 @@ function ArenaSection() {
         </h2>
         <p className="mt-6 text-base leading-8 text-ink md:text-lg">
           Several reasoning configurations — tournament arms — compete on identical yield data under
-          the identical policy. Ranking is by cumulative yield delta, with cost per decision and
-          policy-compliance rate alongside it.
+          the identical policy. Ranking is by the yield edge each arm held over an equal-weight
+          baseline, weighted by how long it held it — so sitting in a good allocation counts, not
+          only moving into one. Cost per decision and policy-compliance rate sit alongside.
         </p>
         <p className="mt-4 text-base leading-8 text-muted md:text-lg">
           One arm runs with SERV&apos;s shadow-agent validation loop enabled, isolating exactly what

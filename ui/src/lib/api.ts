@@ -38,8 +38,8 @@ export interface VaultYield {
 
 export interface ReceiptAnchor {
   tx_hash: string;
-  block_number: number;
-  chain_id: number;
+  ledger: number;
+  network: "testnet" | "mainnet";
   explorer_url: string;
 }
 
@@ -75,6 +75,11 @@ export interface LeaderboardRow {
   shadow_agent: boolean;
   epochs: number;
   rebalances: number;
+  time_weighted_spread_bps: number;
+  realized_return_bps: number;
+  baseline_return_bps: number;
+  excess_return_bps: number;
+  hold_hours: number;
   cumulative_yield_delta_bps: number;
   current_yield_bps: number;
   total_reasoning_cost_usd: number;
@@ -87,6 +92,7 @@ export interface LeaderboardRow {
   latest_rationale: string;
   latest_epoch: number;
   recent_yield_deltas_bps: number[];
+  recent_spread_bps: number[];
   receipts_anchored: number;
   last_epoch_at: string;
 }
@@ -105,7 +111,7 @@ export interface Preflight {
     enabled: boolean;
     address: string | null;
     funded: boolean | null;
-    chainId: number;
+    network: "testnet" | "mainnet";
   };
 }
 

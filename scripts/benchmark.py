@@ -5,11 +5,16 @@ Scores each tournament arm using the yields that arm actually observed, so the
 comparison is drawn from the same data the agent saw at decision time. No
 re-fetching, no hindsight.
 
+Only arms declared in TOURNAMENT_MODELS are scored (current roster, e.g.
+SERV/OpenServ). Older receipt folders from past rosters are ignored unless
+--all-arms is set.
+
 Standalone: Python 3.9+, standard library only.
 
 Usage:
   python3 scripts/benchmark.py
   python3 scripts/benchmark.py --equity 1000000 --epochs-per-year 365
+  python3 scripts/benchmark.py --all-arms
 """
 
 import argparse
@@ -17,6 +22,7 @@ import json
 import os
 
 RECEIPTS_ROOT = os.environ.get("RECEIPTS_ROOT", "receipts")
+ENV_PATH = os.environ.get("ENV_PATH", ".env")
 
 
 def weighted_yield_bps(allocation, yields_bps):
@@ -26,6 +32,8 @@ def weighted_yield_bps(allocation, yields_bps):
 def load_receipts(model):
     directory = os.path.join(RECEIPTS_ROOT, model)
     receipts = []
+    if not os.path.isdir(directory):
+        return receipts
     for name in sorted(os.listdir(directory)):
         if name.startswith("epoch_") and name.endswith(".json"):
             with open(os.path.join(directory, name), "r", encoding="utf-8") as fh:
@@ -33,12 +41,50 @@ def load_receipts(model):
     return sorted(receipts, key=lambda r: r["epoch"])
 
 
-def discover_models():
+def parse_tournament_models(raw):
+    """Parse TOURNAMENT_MODELS: id:model:shadow:inPrice:outPrice,... → arm ids."""
+    arms = []
+    for spec in raw.split(","):
+        spec = spec.strip()
+        if not spec or spec.startswith("#"):
+            continue
+        parts = spec.split(":")
+        if len(parts) >= 5 and parts[0]:
+            arms.append(parts[0])
+    return arms
+
+
+def current_roster():
+    """Arm ids from process.env, else first TOURNAMENT_MODELS line in .env, else []."""
+    raw = os.environ.get("TOURNAMENT_MODELS", "").strip()
+    if not raw and os.path.isfile(ENV_PATH):
+        with open(ENV_PATH, "r", encoding="utf-8") as fh:
+            for line in fh:
+                line = line.strip()
+                if line.startswith("TOURNAMENT_MODELS=") and not line.startswith("#"):
+                    raw = line.split("=", 1)[1].strip().strip('"').strip("'")
+                    break
+                # also allow a commented example only if no live value appears later
+                if line.startswith("#TOURNAMENT_MODELS="):
+                    candidate = line.split("=", 1)[1].strip().strip('"').strip("'")
+                    if candidate and not raw:
+                        raw = candidate
+    return parse_tournament_models(raw)
+
+
+def discover_models(only_roster=True, roster=None):
     if not os.path.isdir(RECEIPTS_ROOT):
         return []
-    return sorted(
+    found = sorted(
         d for d in os.listdir(RECEIPTS_ROOT) if os.path.isdir(os.path.join(RECEIPTS_ROOT, d))
     )
+    if not only_roster:
+        return found
+    if roster is None:
+        roster = current_roster()
+    if not roster:
+        return found
+    return [m for m in found if m in set(roster)]
 
 
 def score(receipts, equity, epochs_per_year):
@@ -79,9 +125,20 @@ def main():
     parser.add_argument("--equity", type=float, default=1_000_000.0)
     parser.add_argument("--epochs-per-year", type=float, default=365.0)
     parser.add_argument("--out", default="benchmark_results.json")
+    parser.add_argument(
+        "--all-arms",
+        action="store_true",
+        help="Score every receipts/ subdirectory, not just TOURNAMENT_MODELS.",
+    )
     args = parser.parse_args()
 
-    models = discover_models()
+    roster = None if args.all_arms else current_roster()
+    models = discover_models(only_roster=not args.all_arms, roster=roster)
+    if roster:
+        print("Roster (TOURNAMENT_MODELS): %s\n" % ", ".join(roster))
+        missing = [m for m in roster if m not in models]
+        if missing:
+            print("Roster arms with no receipts yet: %s\n" % ", ".join(missing))
     if not models:
         print("No receipts found under %s/. Run `pnpm epoch` first." % RECEIPTS_ROOT)
         return 1

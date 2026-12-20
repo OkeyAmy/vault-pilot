@@ -68,14 +68,15 @@ function YieldStrip({ yields }: { yields: VaultYield[] }) {
 }
 
 /**
- * Per-epoch yield deltas as midline tiles: fill grows up for a gain, down
- * for a loss, scaled against the largest move in the window so a flat tape
- * still reads. The same shape as every epoch is a different story.
+ * Per-epoch edge over the baseline as midline tiles: fill grows up when the
+ * arm was sitting somewhere better, down when worse, scaled against the
+ * largest edge in the window. An epoch where the arm held its allocation
+ * still reads — it was still earning, or still losing, the whole time.
  */
-function EpochTape({ deltas, latestEpoch }: { deltas: number[]; latestEpoch: number }) {
-  if (deltas.length === 0) return null;
-  const maxAbs = Math.max(...deltas.map((d) => Math.abs(d)), 1e-9);
-  const firstEpoch = latestEpoch - deltas.length + 1;
+function EpochTape({ spreads, latestEpoch }: { spreads: number[]; latestEpoch: number }) {
+  if (spreads.length === 0) return null;
+  const maxAbs = Math.max(...spreads.map((d) => Math.abs(d)), 1e-9);
+  const firstEpoch = latestEpoch - spreads.length + 1;
 
   return (
     <div>
@@ -83,7 +84,7 @@ function EpochTape({ deltas, latestEpoch }: { deltas: number[]; latestEpoch: num
         epoch tape
       </div>
       <div className="tape-grid">
-        {deltas.map((delta, i) => {
+        {spreads.map((delta, i) => {
           const tone = Math.abs(delta) < 0.005 ? "flat" : delta > 0 ? "up" : "down";
           const fillH = `${Math.max(6, Math.min(100, (Math.abs(delta) / maxAbs) * 100))}%`;
           return (
@@ -117,7 +118,7 @@ function ArmDossier({ row, rank, order }: {
   rank: number;
   order: string[];
 }) {
-  const deltas = row.recent_yield_deltas_bps ?? [];
+  const spreads = row.recent_spread_bps ?? [];
   const position = Object.entries(row.current_allocation ?? {})
     .filter(([, fraction]) => fraction > 0.0005)
     .sort((a, b) => b[1] - a[1]);
@@ -172,14 +173,20 @@ function ArmDossier({ row, rank, order }: {
         <div className="dossier-col-side">
           <div className="stat-tile-grid">
             <div className="stat-tile">
-              <span>cumulative Δ</span>
-              <strong className={row.cumulative_yield_delta_bps >= 0 ? "text-good" : "text-bad"}>
-                {signedBps(row.cumulative_yield_delta_bps)}
+              <span>edge vs baseline</span>
+              <strong className={row.time_weighted_spread_bps >= 0 ? "text-good" : "text-bad"}>
+                {signedBps(row.time_weighted_spread_bps)}
               </strong>
             </div>
             <div className="stat-tile">
               <span>current yield</span>
               <strong>{apy(row.current_yield_bps)}</strong>
+            </div>
+            <div className="stat-tile">
+              <span>earned over {row.hold_hours?.toFixed(0) ?? "0"}h</span>
+              <strong className={row.excess_return_bps >= 0 ? "text-good" : "text-bad"}>
+                {signedBps(row.excess_return_bps, 3)}
+              </strong>
             </div>
             <div className="stat-tile">
               <span>cost / decision</span>
@@ -199,14 +206,25 @@ function ArmDossier({ row, rank, order }: {
               <span>risk</span>
               <strong>{pct(row.mean_risk_score, 0)}</strong>
             </div>
+            {/* Epochs and rebalances are the denominator for everything above:
+                an edge held across many epochs and few moves reads very
+                differently from the same number churned into existence. */}
+            <div className="stat-tile">
+              <span>epochs</span>
+              <strong>{row.epochs}</strong>
+            </div>
+            <div className="stat-tile">
+              <span>rebalances</span>
+              <strong>{row.rebalances}</strong>
+            </div>
           </div>
 
-          <EpochTape deltas={deltas} latestEpoch={row.latest_epoch ?? 0} />
+          <EpochTape spreads={spreads} latestEpoch={row.latest_epoch ?? 0} />
         </div>
       </div>
 
       <div className="dossier-rules arm-rules">
-        <span>ranked by cumulative yield delta</span>
+        <span>ranked by held edge over the equal-weight baseline</span>
         <span>every arm sees the same yield snapshot per epoch</span>
         <span>the guard chain is authoritative — overrides hold the previous allocation</span>
       </div>
@@ -232,7 +250,9 @@ function StandingsTable({ rows }: { rows: LeaderboardRow[] }) {
             <span>model</span>
             <span>current position</span>
             <span className="sg-num">epochs</span>
-            <span className="sg-num">cumulative Δ</span>
+            <span className="sg-num" title="Annualized yield advantage over the equal-weight baseline, weighted by how long each allocation was held">
+              edge vs base
+            </span>
             <span className="sg-num">risk</span>
             <span className="sg-num">compliance</span>
           </div>
@@ -261,10 +281,11 @@ function StandingsTable({ rows }: { rows: LeaderboardRow[] }) {
                 <span className="sg-num text-muted">{row.epochs}</span>
                 <span
                   className={`sg-num font-medium ${
-                    row.cumulative_yield_delta_bps >= 0 ? "text-good" : "text-bad"
+                    row.time_weighted_spread_bps >= 0 ? "text-good" : "text-bad"
                   }`}
+                  title="Annualized yield advantage over the equal-weight baseline, weighted by how long each allocation was held"
                 >
-                  {signedBps(row.cumulative_yield_delta_bps)}
+                  {signedBps(row.time_weighted_spread_bps)}
                 </span>
                 <span className="sg-num text-muted">{pct(row.mean_risk_score ?? 0, 0)}</span>
                 <span
@@ -337,7 +358,7 @@ export function Tournament() {
       </section>
 
       <section>
-        <SectionTitle hint="ranked by cumulative yield delta">Tournament standings</SectionTitle>
+        <SectionTitle hint="ranked by held edge over the equal-weight baseline">Tournament standings</SectionTitle>
         {board.error && !board.data ? (
           <ErrorNote error={board.error} />
         ) : board.data && board.data.length > 0 ? (

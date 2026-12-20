@@ -87,6 +87,8 @@ export async function requestDecision(params: {
     }
   }
 
+  const usesServ = servToolsSupported(baseUrl);
+
   const response = await fetch(`${baseUrl}/chat/completions`, {
     method: "POST",
     headers: {
@@ -102,6 +104,13 @@ export async function requestDecision(params: {
       tools,
       tool_choice: { type: "function", function: { name: "submit_decision" } },
       temperature: 0.1,
+      // GPT-5-class reasoning models default to a nonzero reasoning effort on
+      // this gateway, and that combination is rejected outright on
+      // /chat/completions when tools are attached ("Function tools with
+      // reasoning_effort are not supported ... set reasoning_effort to
+      // 'none'"). Scoped to the SERV/OpenServ endpoint where the error was
+      // observed.
+      ...(usesServ ? { reasoning_effort: "none" } : {}),
     }),
   });
 
