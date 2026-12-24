@@ -1,6 +1,7 @@
 import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { dirname, join } from "node:path";
+import { StrKey } from "@stellar/stellar-sdk";
 import yaml from "js-yaml";
 import { z } from "zod";
 import type { Policy } from "../reasoning/policy-graph.js";
@@ -27,7 +28,9 @@ const PolicySchema = z.object({
           assetIssuer: z.string().min(1).optional(),
           contractId: z
             .string()
-            .regex(/^C[A-Z2-7]{55}$/, "contractId must be a valid Soroban C... contract address")
+            .refine((id) => StrKey.isValidContract(id), {
+              message: "contractId must be a valid Soroban C... contract address",
+            })
             .optional(),
           poolId: z.string().min(1).optional(),
         })
