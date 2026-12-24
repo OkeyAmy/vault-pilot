@@ -2,40 +2,69 @@ import {
   Account,
   Contract,
   Networks,
+  StrKey,
   TransactionBuilder,
   rpc as SorobanRpc,
   scValToNative,
 } from "@stellar/stellar-sdk";
-import { readFileSync, writeFileSync, existsSync, mkdirSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname } from "node:path";
 import { fromStroops, type StellarNetwork, type VaultDef, type VaultYield } from "./types.js";
 
-export class StellarSourceError extends Error {}
+export class StellarSourceError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = "StellarSourceError";
+  }
+}
 
-const HISTORY_PATH =
-  process.env.STELLAR_HISTORY_PATH ?? "data/stellar-vault-history.json";
-
+const DEFAULT_HISTORY_PATH = "data/stellar-vault-history.json";
 const DUMMY_SOURCE_ACCOUNT = "GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAWHF";
 
-interface BalancePoint {
+export interface BalancePoint {
   at: string;
   totalDeposits: number;
 }
 
 type History = Record<string, BalancePoint[]>;
 
-function loadHistory(): History {
-  if (!existsSync(HISTORY_PATH)) return {};
+export type SorobanRpcClient = Pick<SorobanRpc.Server, "simulateTransaction">;
+
+export interface SorobanSourceOptions {
+  rpcServer?: SorobanRpcClient;
+  rpcUrl?: string;
+  network?: StellarNetwork;
+  historyPath?: string;
+  now?: Date;
+}
+
+function resolveHistoryPath(override?: string): string {
+  return override ?? process.env.STELLAR_HISTORY_PATH ?? DEFAULT_HISTORY_PATH;
+}
+
+function minWindowHours(): number {
+  const parsed = Number(process.env.STELLAR_MIN_YIELD_WINDOW_HOURS ?? 6);
+  return Number.isFinite(parsed) && parsed > 0 ? parsed : 6;
+}
+
+function minSampleGapMs(): number {
+  const parsed = Number(process.env.STELLAR_MIN_SAMPLE_GAP_MINUTES ?? 5);
+  const minutes = Number.isFinite(parsed) && parsed >= 0 ? parsed : 5;
+  return minutes * 60 * 1000;
+}
+
+function loadHistory(path: string): History {
+  if (!existsSync(path)) return {};
   try {
-    return JSON.parse(readFileSync(HISTORY_PATH, "utf-8")) as History;
+    return JSON.parse(readFileSync(path, "utf-8")) as History;
   } catch {
     return {};
   }
 }
 
-function saveHistory(history: History): void {
-  mkdirSync(dirname(HISTORY_PATH), { recursive: true });
-  writeFileSync(HISTORY_PATH, JSON.stringify(history, null, 2) + "\n", "utf-8");
+function saveHistory(path: string, history: History): void {
+  mkdirSync(dirname(path), { recursive: true });
+  writeFileSync(path, JSON.stringify(history, null, 2) + "\n", "utf-8");
 }
 
 export function stellarNetwork(): StellarNetwork {
@@ -55,6 +84,10 @@ export function sorobanRpcUrl(network: StellarNetwork = stellarNetwork()): strin
     : "https://soroban-testnet.stellar.org";
 }
 
+function createSorobanServer(url: string): SorobanRpc.Server {
+  return new SorobanRpc.Server(url, { allowHttp: url.startsWith("http://") });
+}
+
 export interface SorobanVaultState {
   vaultId: string;
   contractId: string;
@@ -65,50 +98,100 @@ export interface SorobanVaultState {
 }
 
 async function simulateReadOnly<T>(
-  server: SorobanRpc.Server,
+  server: SorobanRpcClient,
+  vaultId: string,
   contractId: string,
   method: string,
+  network: StellarNetwork,
 ): Promise<T> {
   const contract = new Contract(contractId);
   const source = new Account(DUMMY_SOURCE_ACCOUNT, "0");
   const tx = new TransactionBuilder(source, {
     fee: "100",
-    networkPassphrase: networkPassphrase(),
+    networkPassphrase: networkPassphrase(network),
   })
     .addOperation(contract.call(method))
     .setTimeout(30)
     .build();
 
-  const sim = await server.simulateTransaction(tx);
-  if (SorobanRpc.Api.isSimulationError(sim)) {
-    throw new StellarSourceError(`Soroban simulation failed for ${contractId}.${method}: ${sim.error}`);
+  let sim: SorobanRpc.Api.SimulateTransactionResponse;
+  try {
+    sim = await server.simulateTransaction(tx);
+  } catch (err) {
+    const detail = err instanceof Error ? err.message : String(err);
+    throw new StellarSourceError(
+      `Soroban RPC request failed for vault "${vaultId}" (${contractId}.${method}): ${detail}`,
+    );
   }
-  if (!sim.result) {
-    throw new StellarSourceError(`Soroban simulation returned no result for ${contractId}.${method}`);
+
+  if (SorobanRpc.Api.isSimulationError(sim)) {
+    throw new StellarSourceError(
+      `Soroban simulation failed for vault "${vaultId}" (${contractId}.${method}): ${sim.error}`,
+    );
+  }
+  if (!sim.result || !sim.result.retval) {
+    throw new StellarSourceError(
+      `Soroban simulation returned no result for vault "${vaultId}" (${contractId}.${method})`,
+    );
   }
   return scValToNative(sim.result.retval) as T;
 }
 
 /** Live Soroban treasury vault state, read via Soroban RPC simulation (no gas required). */
-export async function readSorobanVaultState(vault: VaultDef): Promise<SorobanVaultState> {
+export async function readSorobanVaultState(
+  vault: VaultDef,
+  options: SorobanSourceOptions = {},
+): Promise<SorobanVaultState> {
   if (!vault.contractId) {
     throw new StellarSourceError(`Vault "${vault.vaultId}" has no Soroban contractId configured.`);
   }
-  const server = new SorobanRpc.Server(sorobanRpcUrl());
+  if (!StrKey.isValidContract(vault.contractId)) {
+    throw new StellarSourceError(
+      `Vault "${vault.vaultId}" has an invalid Soroban contractId "${vault.contractId}".`,
+    );
+  }
+
+  const network = options.network ?? stellarNetwork();
+  const server = options.rpcServer ?? createSorobanServer(options.rpcUrl ?? sorobanRpcUrl(network));
 
   const [totalDepositsRaw, receiptCountRaw, config] = await Promise.all([
-    simulateReadOnly<bigint>(server, vault.contractId, "total_deposits"),
-    simulateReadOnly<bigint>(server, vault.contractId, "receipt_count"),
-    simulateReadOnly<{ paused: boolean }>(server, vault.contractId, "get_config"),
+    simulateReadOnly<bigint | number | string>(
+      server,
+      vault.vaultId,
+      vault.contractId,
+      "total_deposits",
+      network,
+    ),
+    simulateReadOnly<bigint | number | string>(
+      server,
+      vault.vaultId,
+      vault.contractId,
+      "receipt_count",
+      network,
+    ),
+    simulateReadOnly<{ paused?: boolean }>(
+      server,
+      vault.vaultId,
+      vault.contractId,
+      "get_config",
+      network,
+    ),
   ]);
+
+  const depositsStroops = BigInt(totalDepositsRaw);
+  if (depositsStroops < 0n) {
+    throw new StellarSourceError(
+      `Vault "${vault.vaultId}" (${vault.contractId}) reported negative total_deposits: ${depositsStroops.toString()}`,
+    );
+  }
 
   return {
     vaultId: vault.vaultId,
     contractId: vault.contractId,
-    totalDeposits: fromStroops(BigInt(totalDepositsRaw)),
+    totalDeposits: fromStroops(depositsStroops),
     receiptCount: Number(receiptCountRaw),
     paused: Boolean(config?.paused),
-    observedAt: new Date().toISOString(),
+    observedAt: (options.now ?? new Date()).toISOString(),
   };
 }
 
@@ -117,14 +200,12 @@ export async function readSorobanVaultState(vault: VaultDef): Promise<SorobanVau
  * recorded sample. Returns null when there is not yet enough history — the
  * agent is told "unknown", never a fabricated number.
  */
-const MIN_WINDOW_HOURS = Number(process.env.STELLAR_MIN_YIELD_WINDOW_HOURS ?? 6);
-
 export function impliedApyBps(history: BalancePoint[], current: BalancePoint): number | null {
   const earliest = history[0];
   if (!earliest || earliest.totalDeposits <= 0) return null;
 
   const elapsedMs = new Date(current.at).getTime() - new Date(earliest.at).getTime();
-  if (elapsedMs < MIN_WINDOW_HOURS * 60 * 60 * 1000) return null;
+  if (elapsedMs < minWindowHours() * 60 * 60 * 1000) return null;
   if (current.totalDeposits === earliest.totalDeposits) return null;
 
   const growth = current.totalDeposits / earliest.totalDeposits - 1;
@@ -132,28 +213,30 @@ export function impliedApyBps(history: BalancePoint[], current: BalancePoint): n
   return Math.round(growth * periodsPerYear * 10_000);
 }
 
-const MIN_SAMPLE_GAP_MS = Number(process.env.STELLAR_MIN_SAMPLE_GAP_MINUTES ?? 5) * 60 * 1000;
-
 function shouldRecord(series: BalancePoint[], point: BalancePoint): boolean {
   const last = series[series.length - 1];
   if (!last) return true;
   if (last.totalDeposits !== point.totalDeposits) return true;
-  return new Date(point.at).getTime() - new Date(last.at).getTime() >= MIN_SAMPLE_GAP_MS;
+  return new Date(point.at).getTime() - new Date(last.at).getTime() >= minSampleGapMs();
 }
 
 /**
  * Reads every configured Soroban vault onchain, appends this observation to the
  * local history, and derives an APY when sufficient history exists.
  */
-export async function fetchStellarYields(vaults: VaultDef[]): Promise<VaultYield[]> {
-  const history = loadHistory();
+export async function fetchStellarYields(
+  vaults: VaultDef[],
+  options: SorobanSourceOptions = {},
+): Promise<VaultYield[]> {
+  const historyPath = resolveHistoryPath(options.historyPath);
+  const history = loadHistory(historyPath);
   const results: VaultYield[] = [];
 
   for (const vault of vaults) {
-    const state = await readSorobanVaultState(vault);
+    const state = await readSorobanVaultState(vault, options);
     const point: BalancePoint = { at: state.observedAt, totalDeposits: state.totalDeposits };
     const series = history[vault.vaultId] ?? [];
-    const apyBps = impliedApyBps(series, point);
+    const apyBps = state.paused ? null : impliedApyBps(series, point);
 
     if (shouldRecord(series, point)) {
       series.push(point);
@@ -171,6 +254,6 @@ export async function fetchStellarYields(vaults: VaultDef[]): Promise<VaultYield
     });
   }
 
-  saveHistory(history);
+  saveHistory(historyPath, history);
   return results;
 }
