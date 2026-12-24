@@ -79,6 +79,10 @@ export interface LeaderboardRow {
   realized_return_bps: number;
   baseline_return_bps: number;
   excess_return_bps: number;
+  maxDrawdownBps: number;
+  yieldVolatilityBps: number;
+  guardPassRate: number;
+  riskAdjustedScore: number;
   hold_hours: number;
   cumulative_yield_delta_bps: number;
   current_yield_bps: number;

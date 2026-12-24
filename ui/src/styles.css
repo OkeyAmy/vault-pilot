@@ -236,12 +236,12 @@ textarea {
 }
 
 .standings-grid {
-  min-width: 720px;
+  min-width: 980px;
 }
 
 .sg-row {
   display: grid;
-  grid-template-columns: 56px minmax(100px, 1fr) minmax(120px, 1.1fr) minmax(150px, 1.5fr) 64px 124px 76px 128px;
+  grid-template-columns: 54px minmax(96px, 1fr) minmax(105px, 1fr) minmax(130px, 1.35fr) 58px 104px 104px 90px 90px 96px;
   gap: 8px;
   align-items: center;
   padding: 0.6rem 0.75rem;
@@ -323,6 +323,27 @@ textarea {
 .sg-num {
   text-align: right;
   font-variant-numeric: tabular-nums;
+}
+
+.sg-sort {
+  display: inline-flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 3px;
+  width: 100%;
+  border: 0;
+  padding: 0;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  text-transform: inherit;
+  letter-spacing: inherit;
+}
+
+.sg-sort:hover,
+.sg-sort.is-active {
+  color: var(--color-ink);
+  font-weight: 600;
 }
 
 /* ---- Arm dossier (selected row filed below the ledger) ------------------- */

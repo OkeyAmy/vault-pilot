@@ -38,6 +38,14 @@ export interface LeaderboardRow {
   baseline_return_bps: number;
   /** realized minus baseline: money actually earned by deciding well. */
   excess_return_bps: number;
+  /** Peak-to-trough compounded equity drawdown, in bps (>= 0). */
+  maxDrawdownBps: number;
+  /** Population std-dev of observed portfolio annualized yield, in bps (>= 0). */
+  yieldVolatilityBps: number;
+  /** Fraction of epochs that passed the deterministic policy guard chain (0..1). */
+  guardPassRate: number;
+  /** Downside-, volatility-, and compliance-adjusted annualized spread score, in bps. */
+  riskAdjustedScore: number;
   /** Hours of holding time the numbers above are measured over. */
   hold_hours: number;
   /**
@@ -125,7 +133,63 @@ export function returnBpsOver(
   return (end / start - 1) * 10_000;
 }
 
-function summarize(
+/** Peak-to-trough compounded equity drawdown across held intervals, in bps. */
+export function maxDrawdownBps(
+  intervals: HeldInterval[],
+  allocationFor: (interval: HeldInterval) => Allocation = (i) => i.allocation,
+): number {
+  let equity = equityUsd();
+  let peak = equity;
+  let maxDd = 0;
+  for (const interval of intervals) {
+    if (interval.seconds <= 0) continue;
+    equity = accrueEquity({
+      equityUsd: equity,
+      allocation: allocationFor(interval),
+      vaultYieldsBps: interval.yields,
+      epochsPerYear: SECONDS_PER_YEAR / interval.seconds,
+    });
+    if (equity > peak) {
+      peak = equity;
+    } else if (peak > 0) {
+      maxDd = Math.max(maxDd, ((peak - equity) / peak) * 10_000);
+    }
+  }
+  return maxDd;
+}
+
+/** Population std-dev of observed portfolio annualized yields, in bps. */
+export function yieldVolatilityBps(yieldsBps: number[]): number {
+  if (yieldsBps.length <= 1) return 0;
+  const mean = yieldsBps.reduce((s, y) => s + y, 0) / yieldsBps.length;
+  const variance = yieldsBps.reduce((s, y) => s + (y - mean) ** 2, 0) / yieldsBps.length;
+  return Math.sqrt(variance);
+}
+
+/** Fraction of receipts passing deterministic policy guard checks (0..1). */
+export function guardPassRate(
+  receipts: Pick<SignedReceipt, "policy_checks_passed">[],
+): number {
+  if (receipts.length === 0) return 0;
+  const passed = receipts.filter((r) => r.policy_checks_passed).length;
+  return passed / receipts.length;
+}
+
+/** Downside-, volatility-, and guard-compliance-adjusted spread score, in bps. */
+export function riskAdjustedScore(params: {
+  spreadBps: number;
+  maxDrawdownBps: number;
+  yieldVolatilityBps: number;
+  guardPassRate: number;
+}): number {
+  const passRate = Math.min(1, Math.max(0, params.guardPassRate));
+  const dd = Math.max(0, params.maxDrawdownBps);
+  const vol = Math.max(0, params.yieldVolatilityBps);
+  const penalized = params.spreadBps - 0.5 * dd - 0.25 * vol;
+  return penalized >= 0 ? penalized * passRate : penalized * (2 - passRate);
+}
+
+export function summarizeArm(
   modelId: string,
   receipts: SignedReceipt[],
   baseline: Allocation,
@@ -152,12 +216,25 @@ function summarize(
 
   const realizedReturnBps = returnBpsOver(intervals, (i) => i.allocation);
   const baselineReturnBps = returnBpsOver(intervals, () => baseline);
+  const ddBps = maxDrawdownBps(intervals, (i) => i.allocation);
+  const volBps = yieldVolatilityBps(intervals.map((i) => i.armYieldBps));
+  const passRate = guardPassRate(receipts);
+  const adjScore = riskAdjustedScore({
+    spreadBps: timeWeightedSpreadBps,
+    maxDrawdownBps: ddBps,
+    yieldVolatilityBps: volBps,
+    guardPassRate: passRate,
+  });
 
   return {
     time_weighted_spread_bps: timeWeightedSpreadBps,
     realized_return_bps: realizedReturnBps,
     baseline_return_bps: baselineReturnBps,
     excess_return_bps: realizedReturnBps - baselineReturnBps,
+    maxDrawdownBps: ddBps,
+    yieldVolatilityBps: volBps,
+    guardPassRate: passRate,
+    riskAdjustedScore: adjScore,
     hold_hours: heldSeconds / 3600,
     model_id: modelId,
     reasoning_model: last.reasoning_model,
@@ -188,9 +265,9 @@ export function buildLeaderboard(now = Date.now()): LeaderboardRow[] {
   // clock of its own.
   const baseline = staticBaselineAllocation(loadPolicy().vaults.map((v) => v.vaultId));
   return loadModelConfigs()
-    .map((m) => summarize(m.id, listReceipts(m.id), baseline, now))
+    .map((m) => summarizeArm(m.id, listReceipts(m.id), baseline, now))
     .filter((row): row is LeaderboardRow => row !== null)
-    .sort((a, b) => b.time_weighted_spread_bps - a.time_weighted_spread_bps);
+    .sort((a, b) => b.riskAdjustedScore - a.riskAdjustedScore);
 }
 
 export function writeLeaderboardJson(path = "leaderboard.json"): LeaderboardRow[] {
