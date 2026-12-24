@@ -1,5 +1,13 @@
 import { describe, expect, it } from "vitest";
-import { heldIntervals, returnBpsOver } from "../../src/storage/leaderboard.js";
+import {
+  guardPassRate,
+  heldIntervals,
+  maxDrawdownBps,
+  returnBpsOver,
+  riskAdjustedScore,
+  summarizeArm,
+  yieldVolatilityBps,
+} from "../../src/storage/leaderboard.js";
 import type { SignedReceipt } from "../../src/storage/receipts.js";
 import type { Allocation } from "../../src/vaults/types.js";
 
@@ -12,6 +20,7 @@ function receipt(params: {
   atHour: number;
   post: Allocation;
   yields: Record<string, number>;
+  passed?: boolean;
 }): SignedReceipt {
   return {
     epoch: params.epoch,
@@ -32,7 +41,7 @@ function receipt(params: {
     pre_weighted_yield_bps: 0,
     post_weighted_yield_bps: 0,
     yield_delta_bps: 0,
-    policy_checks_passed: true,
+    policy_checks_passed: params.passed ?? true,
     policy_violations: [],
     rationale: "test",
     confidence: 1,
@@ -178,5 +187,85 @@ describe("cross-arm comparability", () => {
     );
 
     expect(mostlyFlat).toBeCloseTo(25.8, 10);
+  });
+});
+
+describe("risk metrics & risk-adjusted scoring", () => {
+  it("reports zero maxDrawdownBps on empty, zero-duration, or monotonically growing curves", () => {
+    expect(maxDrawdownBps([])).toBe(0);
+
+    const zeroSec = heldIntervals(
+      [receipt({ epoch: 1, atHour: 0, post: ALL_IN, yields: { maple: -5_000, cash: 0 } })],
+      BASELINE,
+      T0,
+    );
+    expect(maxDrawdownBps(zeroSec)).toBe(0);
+
+    const rising = heldIntervals(
+      [
+        receipt({ epoch: 1, atHour: 0, post: ALL_IN, yields: YIELDS }),
+        receipt({ epoch: 2, atHour: 24, post: ALL_IN, yields: YIELDS }),
+      ],
+      BASELINE,
+      T0 + 48 * HOUR_MS,
+    );
+    expect(maxDrawdownBps(rising)).toBe(0);
+  });
+
+  it("measures peak-to-trough maxDrawdownBps across negative yield shocks and subsequent recovery", () => {
+    const yearHours = 365 * 24;
+    const intervals = heldIntervals(
+      [
+        // Year 1: +10% -> equity rises 1.00 -> 1.10 (peak)
+        receipt({ epoch: 1, atHour: 0, post: ALL_IN, yields: { maple: 1_000, cash: 0 } }),
+        // Year 2: -10% -> equity drops 1.10 -> 0.99 (1000bps drawdown off 1.10 peak)
+        receipt({ epoch: 2, atHour: yearHours, post: ALL_IN, yields: { maple: -1_000, cash: 0 } }),
+        // Year 3: +20% -> equity recovers past peak; max drawdown stays 1000bps
+        receipt({ epoch: 3, atHour: 2 * yearHours, post: ALL_IN, yields: { maple: 2_000, cash: 0 } }),
+      ],
+      BASELINE,
+      T0 + 3 * yearHours * HOUR_MS,
+    );
+    expect(maxDrawdownBps(intervals)).toBeCloseTo(1_000, 6);
+  });
+
+  it("computes yieldVolatilityBps and handles 0 or 1 sample without NaN", () => {
+    expect(yieldVolatilityBps([])).toBe(0);
+    expect(yieldVolatilityBps([516])).toBe(0);
+    expect(yieldVolatilityBps([516, 516, 516])).toBe(0);
+    expect(yieldVolatilityBps([400, 600])).toBe(100);
+  });
+
+  it("computes guardPassRate and penalizes riskAdjustedScore on drawdown, volatility, and failed guards", () => {
+    expect(guardPassRate([])).toBe(0);
+    const receipts = [
+      receipt({ epoch: 1, atHour: 0, post: ALL_IN, yields: { maple: 400, cash: 0 }, passed: true }),
+      receipt({ epoch: 2, atHour: 1, post: ALL_IN, yields: { maple: 600, cash: 0 }, passed: false }),
+    ];
+    expect(guardPassRate(receipts)).toBe(0.5);
+
+    const row = summarizeArm("arm-a", receipts, BASELINE, T0 + 2 * HOUR_MS);
+    expect(row).not.toBeNull();
+    expect(row!.guardPassRate).toBe(0.5);
+    expect(row!.yieldVolatilityBps).toBe(100);
+    expect(row!.maxDrawdownBps).toBe(0);
+    // Mean spread = ((400-200) + (600-300)) / 2 = 250bps; penalized = 250 - 0 - 25 = 225; * 0.5 = 112.5
+    expect(row!.riskAdjustedScore).toBeCloseTo(112.5, 6);
+
+    // Negative edge must never improve when guardPassRate drops below 1.0
+    const losingCompliant = riskAdjustedScore({
+      spreadBps: -200,
+      maxDrawdownBps: 0,
+      yieldVolatilityBps: 0,
+      guardPassRate: 1,
+    });
+    const losingViolator = riskAdjustedScore({
+      spreadBps: -200,
+      maxDrawdownBps: 0,
+      yieldVolatilityBps: 0,
+      guardPassRate: 0.5,
+    });
+    expect(losingViolator).toBeLessThan(losingCompliant);
+    expect(summarizeArm("empty", [], BASELINE, T0)).toBeNull();
   });
 });

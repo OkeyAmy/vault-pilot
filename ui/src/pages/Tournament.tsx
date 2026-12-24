@@ -4,7 +4,7 @@ import { useApi } from "../lib/useApi";
 import { Panel, SectionTitle, Empty, ErrorNote } from "../components/shell";
 import { RunPanel } from "../components/RunPanel";
 import { AllocationBar, AllocationLegend, allocationOrder } from "../components/AllocationBar";
-import { apy, usd, signedBps, pct, timeAgo } from "../lib/format";
+import { apy, bps, usd, signedBps, pct, timeAgo } from "../lib/format";
 
 function YieldStrip({ yields }: { yields: VaultYield[] }) {
   // A vault without enough history has no yield — not a yield of zero.
@@ -173,10 +173,26 @@ function ArmDossier({ row, rank, order }: {
         <div className="dossier-col-side">
           <div className="stat-tile-grid">
             <div className="stat-tile">
+              <span>risk-adj score</span>
+              <strong className={(row.riskAdjustedScore ?? 0) >= 0 ? "text-good" : "text-bad"}>
+                {signedBps(row.riskAdjustedScore ?? row.time_weighted_spread_bps)}
+              </strong>
+            </div>
+            <div className="stat-tile">
               <span>edge vs baseline</span>
               <strong className={row.time_weighted_spread_bps >= 0 ? "text-good" : "text-bad"}>
                 {signedBps(row.time_weighted_spread_bps)}
               </strong>
+            </div>
+            <div className="stat-tile">
+              <span>max drawdown</span>
+              <strong className={(row.maxDrawdownBps ?? 0) > 0 ? "text-warn" : undefined}>
+                {bps(row.maxDrawdownBps ?? 0)}
+              </strong>
+            </div>
+            <div className="stat-tile">
+              <span>yield volatility</span>
+              <strong>{bps(row.yieldVolatilityBps ?? 0)}</strong>
             </div>
             <div className="stat-tile">
               <span>current yield</span>
@@ -232,13 +248,60 @@ function ArmDossier({ row, rank, order }: {
   );
 }
 
+type SortKey =
+  | "riskAdjustedScore"
+  | "time_weighted_spread_bps"
+  | "maxDrawdownBps"
+  | "yieldVolatilityBps"
+  | "guardPassRate"
+  | "epochs";
+
+function sortMetric(row: LeaderboardRow, key: SortKey): number {
+  switch (key) {
+    case "riskAdjustedScore":
+      return row.riskAdjustedScore ?? row.time_weighted_spread_bps;
+    case "time_weighted_spread_bps":
+      return row.time_weighted_spread_bps;
+    case "maxDrawdownBps":
+      return row.maxDrawdownBps ?? 0;
+    case "yieldVolatilityBps":
+      return row.yieldVolatilityBps ?? 0;
+    case "guardPassRate":
+      return row.guardPassRate ?? row.policy_compliance_pct / 100;
+    case "epochs":
+      return row.epochs;
+  }
+}
+
 function StandingsTable({ rows }: { rows: LeaderboardRow[] }) {
   const order = allocationOrder(rows.map((r) => r.current_allocation ?? {}));
   const [selectedId, setSelectedId] = useState<string | null>(null);
+  const [sortKey, setSortKey] = useState<SortKey>("riskAdjustedScore");
+  const [sortDir, setSortDir] = useState<"asc" | "desc">("desc");
+
+  function toggleSort(nextKey: SortKey, defaultDir: "asc" | "desc" = "desc") {
+    if (sortKey === nextKey) {
+      setSortDir((d) => (d === "desc" ? "asc" : "desc"));
+    } else {
+      setSortKey(nextKey);
+      setSortDir(defaultDir);
+    }
+  }
+
+  const sortedRows = [...rows].sort((a, b) => {
+    const diff = sortMetric(a, sortKey) - sortMetric(b, sortKey);
+    if (diff !== 0) return sortDir === "desc" ? -diff : diff;
+    return a.model_id.localeCompare(b.model_id);
+  });
 
   // Default to rank 1, keep the selection across refreshes when it still exists.
-  const selected = rows.find((r) => r.model_id === selectedId) ?? rows[0] ?? null;
-  const selectedRank = selected ? rows.indexOf(selected) + 1 : 0;
+  const selected = sortedRows.find((r) => r.model_id === selectedId) ?? sortedRows[0] ?? null;
+  const selectedRank = selected ? sortedRows.indexOf(selected) + 1 : 0;
+
+  function sortArrow(key: SortKey): string {
+    if (sortKey !== key) return "";
+    return sortDir === "desc" ? " ▼" : " ▲";
+  }
 
   return (
     <div className="min-w-0">
@@ -249,14 +312,62 @@ function StandingsTable({ rows }: { rows: LeaderboardRow[] }) {
             <span>arm</span>
             <span>model</span>
             <span>current position</span>
-            <span className="sg-num">epochs</span>
-            <span className="sg-num" title="Annualized yield advantage over the equal-weight baseline, weighted by how long each allocation was held">
-              edge vs base
+            <span className="sg-num">
+              <button
+                type="button"
+                className={`sg-sort ${sortKey === "epochs" ? "is-active" : ""}`}
+                onClick={() => toggleSort("epochs", "desc")}
+              >
+                epochs{sortArrow("epochs")}
+              </button>
             </span>
-            <span className="sg-num">risk</span>
-            <span className="sg-num">compliance</span>
+            <span className="sg-num" title="Downside-, volatility-, and guard-compliance-adjusted annualized edge">
+              <button
+                type="button"
+                className={`sg-sort ${sortKey === "riskAdjustedScore" ? "is-active" : ""}`}
+                onClick={() => toggleSort("riskAdjustedScore", "desc")}
+              >
+                risk-adj{sortArrow("riskAdjustedScore")}
+              </button>
+            </span>
+            <span className="sg-num" title="Annualized yield advantage over the equal-weight baseline, weighted by how long each allocation was held">
+              <button
+                type="button"
+                className={`sg-sort ${sortKey === "time_weighted_spread_bps" ? "is-active" : ""}`}
+                onClick={() => toggleSort("time_weighted_spread_bps", "desc")}
+              >
+                edge vs base{sortArrow("time_weighted_spread_bps")}
+              </button>
+            </span>
+            <span className="sg-num" title="Peak-to-trough compounded equity drawdown (lower is better)">
+              <button
+                type="button"
+                className={`sg-sort ${sortKey === "maxDrawdownBps" ? "is-active" : ""}`}
+                onClick={() => toggleSort("maxDrawdownBps", "asc")}
+              >
+                max dd{sortArrow("maxDrawdownBps")}
+              </button>
+            </span>
+            <span className="sg-num" title="Standard deviation of observed portfolio annualized yield">
+              <button
+                type="button"
+                className={`sg-sort ${sortKey === "yieldVolatilityBps" ? "is-active" : ""}`}
+                onClick={() => toggleSort("yieldVolatilityBps", "asc")}
+              >
+                volatility{sortArrow("yieldVolatilityBps")}
+              </button>
+            </span>
+            <span className="sg-num" title="Fraction of decisions passing deterministic policy guard checks">
+              <button
+                type="button"
+                className={`sg-sort ${sortKey === "guardPassRate" ? "is-active" : ""}`}
+                onClick={() => toggleSort("guardPassRate", "desc")}
+              >
+                guard pass{sortArrow("guardPassRate")}
+              </button>
+            </span>
           </div>
-          {rows.map((row, index) => {
+          {sortedRows.map((row, index) => {
             const rank = index + 1;
             const medal = rank <= 3 ? `medal-${rank}` : "";
             const isSelected = selected?.model_id === row.model_id;
@@ -281,18 +392,28 @@ function StandingsTable({ rows }: { rows: LeaderboardRow[] }) {
                 <span className="sg-num text-muted">{row.epochs}</span>
                 <span
                   className={`sg-num font-medium ${
+                    (row.riskAdjustedScore ?? row.time_weighted_spread_bps) >= 0
+                      ? "text-good"
+                      : "text-bad"
+                  }`}
+                >
+                  {signedBps(row.riskAdjustedScore ?? row.time_weighted_spread_bps)}
+                </span>
+                <span
+                  className={`sg-num font-medium ${
                     row.time_weighted_spread_bps >= 0 ? "text-good" : "text-bad"
                   }`}
-                  title="Annualized yield advantage over the equal-weight baseline, weighted by how long each allocation was held"
                 >
                   {signedBps(row.time_weighted_spread_bps)}
                 </span>
-                <span className="sg-num text-muted">{pct(row.mean_risk_score ?? 0, 0)}</span>
+                <span className={`sg-num ${(row.maxDrawdownBps ?? 0) > 0 ? "text-warn" : "text-muted"}`}>
+                  {bps(row.maxDrawdownBps ?? 0)}
+                </span>
+                <span className="sg-num text-muted">{bps(row.yieldVolatilityBps ?? 0)}</span>
                 <span
                   className={`sg-num ${row.guard_failures > 0 ? "text-warn" : "text-muted"}`}
                 >
-                  {row.policy_compliance_pct.toFixed(0)}%
-                  {row.guard_failures > 0 ? ` (${row.guard_failures} held)` : ""}
+                  {pct(row.guardPassRate ?? row.policy_compliance_pct / 100, 0)}
                 </span>
               </div>
             );
